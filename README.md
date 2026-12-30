@@ -65,11 +65,15 @@ Key generation validates its inputs before doing anything else: `p` and `q` are 
 | [`main.asm`](main.asm) | Parses CLI arguments, orchestrates the full flow, verifies the round trip |
 | [`Makefile`](Makefile) | Build script (NASM + GCC linker) |
 | [`test_vectors.txt`](test_vectors.txt) | Known-good vectors, independently verified with Python's `pow` |
-| [`run_tests.sh`](run_tests.sh) | Test harness: round-trips every vector and checks error handling |
+| [`run_tests.sh`](run_tests.sh) | CLI test harness: round-trips every vector, checks error handling, runs the differential tests |
+| [`tests/test_differential.py`](tests/test_differential.py) | Randomized CLI differential tests against Python's `pow` and strict number-parsing cases |
+| [`tests/test_primitives.c`](tests/test_primitives.c) | Routine-level tests (`mod_mul`, `modexp`, `modinv`, `is_prime`, keygen) against independent C references |
 
 ## Build
 
-Requires `nasm` and `gcc` on a 64-bit Linux (or WSL) system.
+Requires `nasm`, `gcc`, `make` and `python3` on a 64-bit Linux (or WSL) system.
+`python3` is only used by the differential tests; `gcc` also compiles the
+primitive-level test harness.
 
 ```bash
 make        # build ./rsa
@@ -122,14 +126,31 @@ error: e (16) is not coprime with phi (3120)
 
 $ ./rsa 61 53 17 5000
 error: message (5000) must be smaller than n (3233)
+
+$ ./rsa abc 53 17 65
+error: invalid number 'abc' (expected a decimal integer in 0..18446744073709551615)
 ```
+
+Arguments are parsed strictly: only a non-empty run of decimal digits is
+accepted. Signs, whitespace, hex, underscores, trailing characters and values
+above `UINT64_MAX` are reported as an invalid number rather than being silently
+converted or saturated.
 
 ## Testing
 
 `make test` runs [`run_tests.sh`](run_tests.sh), which:
 
 - round-trips every vector in [`test_vectors.txt`](test_vectors.txt) (from the textbook example up to a modulus near 2⁶⁴) and checks the ciphertext against an independently computed expected value, and
-- feeds the program invalid inputs (composite primes, `p == q`, non-coprime `e`, out-of-range message, overflowing `p*q`, wrong argument count) and checks each is rejected with the right error and exit code.
+- feeds the program invalid inputs (composite primes, `p == q`, non-coprime `e`, out-of-range message, overflowing `p*q`, wrong argument count, and malformed numbers such as `abc`, `-61`, `+61`, `0x3d`, `61abc`, empty strings and values above `UINT64_MAX`) and checks each is rejected with the right error and exit code.
+
+It then runs [`tests/test_differential.py`](tests/test_differential.py) (250
+randomized key/message cases plus edge cases, all checked against Python's
+`pow` and `pow(e, -1, phi)`), and finally `make test` runs
+[`tests/primitives_test`](tests/test_primitives.c), which links the assembly
+routines directly and checks `mod_mul`, `modexp`, `modinv`, `is_prime`, keygen
+and the encrypt/decrypt wrappers against independent C references, including
+`modinv` moduli above 2⁶³, `modexp(x, y, 1) == 0`, strong pseudoprimes and
+64-bit boundary values.
 
 CI runs the full build and test suite on every push via [GitHub Actions](.github/workflows/ci.yml).
 
@@ -138,6 +159,7 @@ CI runs the full build and test suite on every push via [GitHub Actions](.github
 - Values are 64-bit integers — real RSA needs keys thousands of bits wide, which requires arbitrary-precision (bignum) arithmetic. `bignum.asm` here is a single modular-multiply routine, not a full bignum library.
 - No padding scheme (e.g. OAEP) is implemented — this is "textbook RSA," which is deterministic and malleable.
 - `p` and `q` are validated for primality but not generated: there's no secure random prime generation.
+- The routines are **not constant-time**: exponentiation branches on exponent bits and uses `DIV`, and key generation prints the private exponent `d` to stdout. Do not use this code where timing or side-channel resistance matters.
 - Given all of the above, treat this strictly as a reference for the *algorithm*, not a usable crypto library.
 
 ## Ideas for extending this project

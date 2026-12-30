@@ -2,7 +2,7 @@
 global main
 global p, q, e, n, d, phi, message, ciphertext
 extern rsa_keygen, rsa_encrypt, rsa_decrypt
-extern printf, fprintf, strtoull, stderr
+extern printf, fprintf, stderr
 
 section .data
 ; Defaults: the classic textbook example (n = 3233, d = 2753, c = 2790).
@@ -35,6 +35,7 @@ err_ovf:      db "error: p * q overflows 64 bits", 10, 0
 err_e:        db "error: e (%llu) is not coprime with phi (%llu)", 10, 0
 err_range:    db "error: message (%llu) must be smaller than n (%llu)", 10, 0
 err_rt:       db "error: round-trip FAILED (got %llu, expected %llu)", 10, 0
+err_num:      db "error: invalid number '%s' (expected a decimal integer in 0..18446744073709551615)", 10, 0
 
 section .text
 main:
@@ -55,18 +56,26 @@ main:
 
     mov rdi, [r13 + 8]
     call parse_u64
+    test rdx, rdx
+    jz .bad_p_num
     mov [rel p], rax
 
     mov rdi, [r13 + 16]
     call parse_u64
+    test rdx, rdx
+    jz .bad_q_num
     mov [rel q], rax
 
     mov rdi, [r13 + 24]
     call parse_u64
+    test rdx, rdx
+    jz .bad_e_num
     mov [rel e], rax
 
     mov rdi, [r13 + 32]
     call parse_u64
+    test rdx, rdx
+    jz .bad_msg_num
     mov [rel message], rax
 
 .args_done:
@@ -221,15 +230,72 @@ main:
     mov rcx, [rel message]
     xor eax, eax
     call fprintf
+    jmp .fail
+
+; ---- argument parse errors: echo the offending argument ----
+.bad_p_num:
+    mov rdx, [r13 + 8]
+    jmp .bad_num
+.bad_q_num:
+    mov rdx, [r13 + 16]
+    jmp .bad_num
+.bad_e_num:
+    mov rdx, [r13 + 24]
+    jmp .bad_num
+.bad_msg_num:
+    mov rdx, [r13 + 32]
+.bad_num:
+    mov rdi, [rel stderr]
+    lea rsi, [rel err_num]
+    xor eax, eax
+    call fprintf
+    jmp .fail
 
 .fail:
     mov eax, 1
     jmp .exit
 
-; uint64_t parse_u64(const char *s) — strtoull(s, NULL, 10) as a tail call
+; parse_u64(const char *s)
+; Strict decimal parser for uint64:
+;   in:  rdi = NUL-terminated string
+;   out: rax = parsed value, rdx = 1 on success; rdx = 0 on failure
+; Accepts only a non-empty run of ASCII digits '0'..'9'. Rejects signs,
+; whitespace, underscores, hex, trailing garbage, and values > UINT64_MAX.
+; This is deliberately stricter than strtoull, which silently accepts
+; leading whitespace/signs and saturates on overflow. Leaf routine; clobbers
+; rax, rcx, rdx, rdi, r9 only.
 parse_u64:
-    xor esi, esi
-    mov edx, 10
-    jmp strtoull
+    xor eax, eax                    ; value = 0
+    xor ecx, ecx                    ; digit count = 0
+    mov r9, 1844674407370955161     ; floor(UINT64_MAX / 10)
+.digit_loop:
+    movzx edx, byte [rdi]
+    test dl, dl
+    jz .end
+    sub edx, '0'
+    cmp edx, 9
+    ja .bad                         ; non-digit (also rejects sign/space)
+
+    ; Reject value * 10 + digit > UINT64_MAX before it wraps.
+    cmp rax, r9
+    ja .bad
+    jb .mul_ok
+    cmp edx, 5                      ; only ...615 <= UINT64_MAX when value == r9
+    ja .bad
+.mul_ok:
+    imul rax, rax, 10
+    add rax, rdx
+    inc rdi
+    inc ecx
+    jmp .digit_loop
+.end:
+    test ecx, ecx
+    jz .bad                         ; empty string
+    mov rdx, 1
+    ret
+.bad:
+    xor eax, eax
+    xor edx, edx
+    ret
 
 section .note.GNU-stack noalloc noexec nowrite progbits

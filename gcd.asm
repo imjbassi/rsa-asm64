@@ -40,15 +40,22 @@ extended_gcd:
 
 ; uint64_t modinv(uint64_t a, uint64_t m)
 ; Returns a^-1 mod m in [0, m), or 0 when gcd(a, m) != 1 (no inverse).
+; Requires m >= 1.
+; Follows the System V AMD64 ABI: rsp is 16-byte aligned at the call below.
 modinv:
-    ; extended_gcd preserves rdi/rsi, so m stays in rsi across the call
+    ; extended_gcd preserves rdi/rsi, so m stays in rsi across the call.
+    ; The extra 8 bytes of stack realign rsp, which is 8 mod 16 on entry.
+    sub rsp, 8
     call extended_gcd
+    add rsp, 8
     cmp rax, 1          ; no inverse unless gcd(a, m) == 1
     jne .no_inv
 
-    ; Normalize x into [0, m). At termination |x| <= m/2, so a single
-    ; conditional add suffices, and the sign-bit test is valid even for
-    ; m > 2^63 (a genuinely positive x is always < 2^63).
+    ; Normalize x into [0, m). For the extended Euclidean algorithm with
+    ; gcd(a, m) == 1, the final Bezout coefficient satisfies |x| <= m/2
+    ; (standard bound, valid even for m > 2^63), so one conditional add
+    ; after the sign-bit test is enough to bring x into [0, m). A genuinely
+    ; positive x is <= m/2 < 2^63, so the sign bit is a valid negative test.
     mov rax, rdx
     test rax, rax
     jns .done

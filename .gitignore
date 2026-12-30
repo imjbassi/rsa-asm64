@@ -1,3 +1,4 @@
 # Build artifacts
 *.o
 rsa
+tests/primitives_test
